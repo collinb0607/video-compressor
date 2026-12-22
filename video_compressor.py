@@ -352,6 +352,7 @@ class CompressorApp:
         root.minsize(560, 0)
         self.ffmpeg, self.ffmpeg_desc = find_ffmpeg()
         self.proc = None
+        self.worker = None  # the thread compressing the video
         self.cancelled = False
         self.info = None  # probe_video() result for the chosen video
         self.info_path = None  # ...and which file that was
@@ -701,12 +702,16 @@ class CompressorApp:
         if os.path.exists(dst) and not messagebox.askyesno(
                 "Overwrite?", f"{os.path.basename(dst)} already exists. Replace it?"):
             return
-        o = dict(src=src, dst=dst, start=start, duration=duration, target_bytes=target_bytes,
+        # Made under a temporary name (FFmpeg picks the format from the extension, so that
+        # stays last), and renamed over the real one only once it's finished.
+        part = os.path.splitext(dst)[0] + ".part.mp4"
+        o = dict(src=src, dst=part, final=dst, start=start, duration=duration, target_bytes=target_bytes,
                  src_w=self.info["width"], src_h=self.info["height"])
         self.cancelled = False
         self._set_busy(True)
         # Run FFmpeg off the UI thread so the window stays responsive.
-        threading.Thread(target=self._worker, args=(o, plan), daemon=True).start()
+        self.worker = threading.Thread(target=self._worker, args=(o, plan), daemon=True)
+        self.worker.start()
 
     def _set_busy(self, busy):
         self.go_btn.config(state="disabled" if busy else "normal")
@@ -723,11 +728,16 @@ class CompressorApp:
         """Run one FFmpeg pass, moving the progress bar across [done_frac, done_frac+frac_size].
 
         -progress pipe:1 makes FFmpeg print 'out_time_us=…' lines as it goes,
-        which we turn into a percentage of the clip length.
+        which we turn into a percentage of the clip length. 'cancelled' is checked around
+        the start too: cancel() can't stop a process that isn't running yet.
         """
+        if self.cancelled:
+            raise Cancelled()
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      stdin=subprocess.DEVNULL, text=True, errors="replace",
                                      **_POPEN_FLAGS)
+        if self.cancelled:
+            self.proc.terminate()
         last = 0.0
         for line in self.proc.stdout:
             m = re.match(r"out_time_us=(\d+)", line)
@@ -775,6 +785,7 @@ class CompressorApp:
         t0 = time.monotonic()
         try:
             size, met, _ = self._encode(o, plan)
+            os.replace(o["dst"], o["final"])
         except Cancelled:
             self._remove(o["dst"])
             return self._finish("Canceled.")
@@ -785,14 +796,14 @@ class CompressorApp:
             self._remove(o["dst"])
             return self._finish("Error.", error=f"{type(e).__name__}: {e}")
         took = time.monotonic() - t0
-        name = os.path.basename(o["dst"])
+        name = os.path.basename(o["final"])
         if met:
             msg = (f"Done! {name} — {fmt_size(size)} (target {fmt_size(o['target_bytes'])}), "
                    f"took {fmt_time(took)}.")
         else:
             msg = (f"{name} is {fmt_size(size)}, still over the {fmt_size(o['target_bytes'])} "
                    "target. Try a lower resolution or a shorter part.")
-        self._finish(msg, path=o["dst"] if met else None)
+        self._finish(msg, path=o["final"] if met else None)
 
     def _finish(self, msg, path=None, error=None):
         """Hand results back to the UI thread (Tk isn't thread-safe)."""
@@ -823,6 +834,9 @@ class CompressorApp:
 
     def on_close(self):
         self.cancel()
+        self.root.withdraw()  # gone at once, while the worker removes its unfinished file
+        if self.worker:
+            self.worker.join(timeout=5)
         self.root.destroy()
 
 
