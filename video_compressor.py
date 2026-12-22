@@ -724,33 +724,38 @@ class CompressorApp:
     def cancel(self):
         self.cancelled = True
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            self.proc.kill()  # not terminate(): that only asks, and a stuck FFmpeg doesn't answer
 
     def _run(self, cmd, duration, done_frac, frac_size, label):
         """Run one FFmpeg pass, moving the progress bar across [done_frac, done_frac+frac_size].
 
         -progress pipe:1 makes FFmpeg print 'out_time_us=…' lines as it goes,
-        which we turn into a percentage of the clip length. 'cancelled' is checked around
+        which we turn into a percentage of the clip length. The log goes to a temp file
+        rather than a pipe, so a chatty FFmpeg can never fill the pipe and stall while
+        we're reading progress. 'cancelled' is checked around
         the start too: cancel() can't stop a process that isn't running yet.
         """
         if self.cancelled:
             raise Cancelled()
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     stdin=subprocess.DEVNULL, text=True, errors="replace",
-                                     **_POPEN_FLAGS)
-        if self.cancelled:
-            self.proc.terminate()
-        last = 0.0
-        for line in self.proc.stdout:
-            m = re.match(r"out_time_us=(\d+)", line)
-            if m:
-                frac = min(1.0, int(m[1]) / 1e6 / duration)
-                if frac - last >= 0.005:
-                    last = frac
-                    value = (done_frac + frac * frac_size) * 1000
-                    self.ui(lambda v=value, t=f"{label} — {frac * 100:.0f}%":
-                            (self.progress.config(value=v), self.status.config(text=t)))
-        _, err = self.proc.communicate()
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log,
+                                         stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                         **_POPEN_FLAGS)
+            if self.cancelled:
+                self.proc.terminate()
+            last = 0.0
+            for line in self.proc.stdout:
+                m = re.match(r"out_time_us=(\d+)", line)
+                if m:
+                    frac = min(1.0, int(m[1]) / 1e6 / duration)
+                    if frac - last >= 0.005:
+                        last = frac
+                        value = (done_frac + frac * frac_size) * 1000
+                        self.ui(lambda v=value, t=f"{label} — {frac * 100:.0f}%":
+                                (self.progress.config(value=v), self.status.config(text=t)))
+            self.proc.wait()
+            log.seek(0)
+            err = log.read()
         if self.cancelled:
             raise Cancelled()
         if self.proc.returncode != 0:
