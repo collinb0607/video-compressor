@@ -219,9 +219,11 @@ def plan_encode(target_mb, duration, src_w, src_h, src_fps, has_audio, keep_audi
     # 90%: re-encoding at the source's exact bitrate can come out a little BIGGER
     # than the original; a bit under keeps "compress" true at almost no visible cost.
     ceiling = src_bps * SOURCE_CAP - audio_bps if src_bps else None
-    capped = bool(ceiling) and video_bps > ceiling > MIN_VIDEO_BPS
+    # (Never under MIN_VIDEO_BPS: a source below it is capped there instead.)
+    ceiling = max(MIN_VIDEO_BPS, int(ceiling)) if ceiling is not None else None
+    capped = ceiling is not None and video_bps > ceiling
     if capped:
-        video_bps = int(ceiling)
+        video_bps = ceiling
         # Plenty of room: Auto keeps the source's own size and frame rate,
         # since shrinking them would only lose detail for no saving.
         res_choice = "Original" if res_choice == "Auto" else res_choice
