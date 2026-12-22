@@ -1470,12 +1470,16 @@ class PillButton(tk.Canvas):
         self._font = font or (ui_family(), 12, "bold")
         self._icon = ui_icon(parent, icon, 18, "white") if icon else None
         self._text, self._command, self._padx, self._h = text, command, padx, height
-        self._state, self._hover, self._down = "normal", False, False
-        super().__init__(parent, height=height, bg=self._bg, highlightthickness=0, bd=0, cursor="hand2")
+        self._state, self._hover, self._down, self._focused = "normal", False, False, False
+        super().__init__(parent, height=height, bg=self._bg, highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
         self.bind("<Enter>", lambda e: self._set(hover=True))
         self.bind("<Leave>", lambda e: self._set(hover=False, down=False))
         self.bind("<ButtonPress-1>", lambda e: self._set(down=True))
         self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<FocusIn>", lambda e: self._set(focused=True))
+        self.bind("<FocusOut>", lambda e: self._set(focused=False))
+        for key in ("<space>", "<Return>"):
+            self.bind(key, self._key)
         self._draw()
 
     def _text_width(self):
@@ -1500,13 +1504,21 @@ class PillButton(tk.Canvas):
             self.create_image(x + 9, cy, image=self._icon)
             x += 26
         self.create_text(x, cy, text=self._text, anchor="w", fill="#ffffff", font=self._font)
+        if self._focused and self._state != "disabled":  # reached with Tab: show where the keyboard is
+            self.create_rectangle(11, 8, w - 12, h - 15, outline="#ffffff", dash=(2, 2))
 
-    def _set(self, hover=None, down=None):
+    def _set(self, hover=None, down=None, focused=None):
         if hover is not None:
             self._hover = hover
         if down is not None:
             self._down = down and self._state != "disabled"
+        if focused is not None:
+            self._focused = focused
         self._draw()
+
+    def _key(self, event):
+        self.invoke()
+        return "break"  # so a window-wide shortcut on the same key doesn't act too
 
     def _release(self, event):
         was = self._down
@@ -1518,7 +1530,8 @@ class PillButton(tk.Canvas):
     def configure(self, cnf=None, **kw):
         if "state" in kw:
             self._state = "disabled" if kw.pop("state") == "disabled" else "normal"
-            tk.Canvas.configure(self, cursor="" if self._state == "disabled" else "hand2")
+            tk.Canvas.configure(self, cursor="" if self._state == "disabled" else "hand2",
+                                takefocus=0 if self._state == "disabled" else 1)
         if "text" in kw:
             self._text = kw.pop("text")
         if "command" in kw:
